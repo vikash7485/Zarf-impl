@@ -32,6 +32,14 @@ I contribute to [PipeCD](https://github.com/pipe-cd/pipecd), a CNCF continuous d
 ### Hands-on with Zarf
 Before applying, I set up Zarf on a local kind cluster, ran `zarf init`, built and deployed one of the example packages from the Zarf repository, rebuilt it with a cosign signing key, verified the signed package with the public key before deploying it, and inspected the SBOM that Zarf generates.
 
+### Prototype of reference workflow 1
+I then built a [small working prototype](README.md#prototype) in this repository. A GitHub Actions workflow builds a Go service into an image, signs it with cosign keyless, attaches an SPDX SBOM and SLSA provenance, packages the exact image digest with Zarf v1.1.0, signs the Zarf package keyless, attests the package file and publishes it. A second job then verifies everything inside a container with **no network at all**, using only the release files, and checks that a wrong signer and a changed file are rejected.
+
+### Gaps I Found
+*   **Two integrity checks, two answers:** appending bytes to the package file makes its provenance check fail, but `zarf package verify` still passes, because Zarf checks the signed files *inside* the package. Changing a file inside the package is rejected by Zarf, as it should be. A consumer running only one of the two checks is checking something different, so release docs must say which to run and why.
+*   **Trust material in two shapes:** `gh attestation trusted-root` writes several roots as JSON Lines, while Zarf takes one `TrustedRoot` JSON. The prototype ships both. Every extra file is one more thing to forget when carrying a release into an airgap.
+*   **An easy flag mistake:** `zarf package deploy --verify always` fails with "accepts at most 1 arg(s)", because the flag's value is optional and must be written `--verify=always`. Consumer docs have to get this exact detail right.
+
 ### What this taught me
 *   **Zarf can only carry what the upstream project publishes.** If a project does not sign its images or publish SBOMs and provenance, there is nothing for the consumer to verify, however good the packaging is.
 *   **Verification has two layers.** The Zarf package can be signed as a whole, but each artifact inside it also has its own origin. A consumer needs to trust both: "this is the package the project released" and "each image in it was built by the project's pipeline".
@@ -189,7 +197,7 @@ gantt
 
 #### Weeks 1–2: Zarf, Sigstore and Today's Releases
 **Tasks:**
-- Study Zarf's packaging model: how packages are created, signed, published to OCI and deployed.
+- Study Zarf's packaging model: how packages are created, signed, published to OCI and deployed. The prototype already runs, so this starts from working code.
 - Study cosign keyless signing, signature bundles, trusted roots and offline verification.
 - Survey how 3–4 OpenSSF projects publish releases today: what they sign, what evidence they publish, how they document verification.
 

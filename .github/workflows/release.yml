@@ -206,7 +206,7 @@ jobs:
       - name: Deploy, only if the signature checks out
         run: |
           set -o pipefail
-          if ! zarf package deploy dist/zarf-package-*.tar.zst --confirm --no-color \
+          if ! zarf package deploy dist/zarf-package-*.tar.zst --confirm --no-color --timeout 5m \
             --verify=always \
             --certificate-identity "${{ needs.release.outputs.identity }}" \
             --certificate-oidc-issuer "$OIDC_ISSUER" \

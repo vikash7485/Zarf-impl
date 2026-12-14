@@ -7,5 +7,6 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}"
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /hello /hello
 EXPOSE 8080
-USER nonroot
+# Numeric UID, so Kubernetes can enforce runAsNonRoot.
+USER 65532:65532
 ENTRYPOINT ["/hello"]
