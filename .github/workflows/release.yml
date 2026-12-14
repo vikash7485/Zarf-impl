@@ -1,0 +1,217 @@
+# Reference workflow 1 (prototype): a standalone secure release process.
+#
+# release        build -> sign (keyless) -> SBOM + provenance -> signed Zarf package -> publish
+# verify-offline verify the package and its provenance in a container with no network
+# deploy         zarf init on a kind cluster, then deploy only if the signature checks out
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths: ["demo/**", "scripts/**", ".github/workflows/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/vikash7485/zarf-impl-demo
+  ZARF_VERSION: v1.1.0
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      identity: ${{ steps.meta.outputs.identity }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out version and signer identity
+        id: meta
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-dev.${GITHUB_RUN_NUMBER}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # The identity Fulcio puts in the signing certificate for this workflow run.
+          echo "identity=${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+
+      # 1. Build and push the image, keeping its digest.
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: demo/app
+          push: true
+          provenance: false
+          sbom: false
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+          tags: ${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      # 2. Sign the image keyless, and attach an SBOM and build provenance to it.
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign image (keyless)
+        run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
+      - name: Generate image SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: dist/image.sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Attest image SBOM
+        uses: actions/attest-sbom@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: dist/image.sbom.spdx.json
+          push-to-registry: true
+      - name: Attest image build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      # 3. Package the exact image digest with Zarf and sign the package keyless.
+      - name: Install Zarf
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$ZARF_VERSION" --repo zarf-dev/zarf --pattern "zarf_${ZARF_VERSION}_Linux_amd64" --dir /tmp/zarf
+          sudo install -m 0755 "/tmp/zarf/zarf_${ZARF_VERSION}_Linux_amd64" /usr/local/bin/zarf
+          zarf version
+      - name: Pin the package to the built digest
+        run: |
+          ref="${IMAGE}@${{ steps.build.outputs.digest }}"
+          sed -i "s|IMAGE_REF|${ref}|g; s|PACKAGE_VERSION|${{ steps.meta.outputs.version }}|g" \
+            demo/zarf.yaml demo/manifests/deployment.yaml
+          cat demo/zarf.yaml
+      - name: Create and sign the Zarf package (keyless)
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sigstore" | jq -r .value)
+          zarf package create demo --confirm --no-color -o dist \
+            --keyless --identity-token "$token" --sbom-out dist/zarf-sboms
+          ls -la dist
+      - name: Verify the package signature (connected)
+        run: |
+          zarf package verify dist/zarf-package-*.tar.zst --no-color \
+            --certificate-identity "${{ steps.meta.outputs.identity }}" \
+            --certificate-oidc-issuer "$OIDC_ISSUER"
+
+      # 4. Provenance for the package file itself, and the trust material for offline use.
+      - name: Attest package build provenance
+        id: pkg-attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/zarf-package-*.tar.zst
+      - name: Collect trust material for offline verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "${{ steps.pkg-attest.outputs.bundle-path }}" dist/package.provenance.jsonl
+          gh attestation trusted-root > dist/trusted_root.jsonl
+          # Zarf takes a single TrustedRoot JSON: keep the Sigstore public-good one.
+          jq -c 'select(any(.tlogs[]?; .baseUrl | test("rekor.sigstore.dev")))' dist/trusted_root.jsonl \
+            | head -n 1 > dist/trusted_root.json
+          test -s dist/trusted_root.json
+          echo "${{ steps.meta.outputs.identity }}" > dist/signer-identity.txt
+          (cd dist && sha256sum zarf-package-*.tar.zst > SHA256SUMS)
+
+      # 5. Publish: OCI registry, a workflow artifact for the next jobs, and the release page.
+      - name: Publish package to GHCR
+        run: |
+          zarf tools registry login ghcr.io -u "${{ github.actor }}" -p "${{ secrets.GITHUB_TOKEN }}"
+          zarf package publish dist/zarf-package-*.tar.zst oci://ghcr.io/vikash7485 --no-color
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist/zarf-package-*.tar.zst
+            dist/package.provenance.jsonl
+            dist/trusted_root.json
+            dist/trusted_root.jsonl
+            dist/image.sbom.spdx.json
+            dist/signer-identity.txt
+            dist/SHA256SUMS
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/zarf-package-*.tar.zst
+            dist/package.provenance.jsonl
+            dist/trusted_root.json
+            dist/image.sbom.spdx.json
+            dist/signer-identity.txt
+            dist/SHA256SUMS
+
+  verify-offline:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - name: Install Zarf
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$ZARF_VERSION" --repo zarf-dev/zarf --pattern "zarf_${ZARF_VERSION}_Linux_amd64" --dir /tmp/zarf
+          sudo install -m 0755 "/tmp/zarf/zarf_${ZARF_VERSION}_Linux_amd64" /usr/local/bin/zarf
+      - name: Verify with networking switched off
+        env:
+          IDENTITY: ${{ needs.release.outputs.identity }}
+        run: bash scripts/verify-offline.sh
+
+  deploy:
+    needs: [release, verify-offline]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - name: Install Zarf and the init package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$ZARF_VERSION" --repo zarf-dev/zarf --pattern "zarf_${ZARF_VERSION}_Linux_amd64" --dir /tmp/zarf
+          sudo install -m 0755 "/tmp/zarf/zarf_${ZARF_VERSION}_Linux_amd64" /usr/local/bin/zarf
+          gh release download "$ZARF_VERSION" --repo zarf-dev/zarf --pattern "zarf-init-amd64-${ZARF_VERSION}.tar.zst" --dir .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: zarf
+      - name: Zarf init
+        run: zarf init --confirm --no-color
+      - name: Deploy, only if the signature checks out
+        run: |
+          zarf package deploy dist/zarf-package-*.tar.zst --confirm --no-color \
+            --verify always \
+            --certificate-identity "${{ needs.release.outputs.identity }}" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            --trusted-root dist/trusted_root.json
+      - name: Check the app answers
+        run: |
+          kubectl -n zarf-demo rollout status deploy/hello --timeout=180s
+          kubectl -n zarf-demo port-forward svc/hello 8080:80 >/dev/null 2>&1 &
+          sleep 5
+          curl -sf http://127.0.0.1:8080/ | tee -a "$GITHUB_STEP_SUMMARY"

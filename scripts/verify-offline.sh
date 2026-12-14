@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Verify a release with no network access at all.
+#
+# Every check runs inside a container started with --network none, using only the files
+# in dist/: the Zarf package, its provenance bundle and the Sigstore trusted root.
+# Positive checks must pass; negative checks (wrong signer, tampered file) must fail.
+set -uo pipefail
+
+: "${IDENTITY:?set IDENTITY to the expected signer identity}"
+ISSUER="https://token.actions.githubusercontent.com"
+PKG=$(ls dist/zarf-package-*.tar.zst)
+SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+failures=0
+
+offline() {
+  docker run --rm --network none -e HOME=/tmp -e GH_TOKEN=unused \
+    -v "$PWD:/w" -w /w \
+    -v "$(command -v zarf):/usr/local/bin/zarf:ro" \
+    -v "$(command -v gh):/usr/local/bin/gh:ro" \
+    ubuntu:24.04 "$@"
+}
+
+expect() { # expect pass|fail "description" command...
+  local want=$1 desc=$2; shift 2
+  echo "::group::${desc}"
+  if "$@"; then got=pass; else got=fail; fi
+  echo "::endgroup::"
+  if [[ "$got" == "$want" ]]; then mark="OK"; else mark="UNEXPECTED"; failures=$((failures + 1)); fi
+  printf '| %s | expected %s, got %s | %s |\n' "$desc" "$want" "$got" "$mark" >> "$SUMMARY"
+}
+
+{
+  echo "## Offline verification"
+  echo
+  echo "| Check | Result | |"
+  echo "| :--- | :--- | :--- |"
+} >> "$SUMMARY"
+
+# 0. Make sure the container really is offline, or every result below means nothing.
+expect fail "Container has no network" \
+  offline bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
+
+# 1. Zarf package signature (keyless), checked against the expected workflow identity.
+expect pass "Zarf package signature, expected signer" \
+  offline zarf package verify "$PKG" --no-color \
+    --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+    --trusted-root dist/trusted_root.json
+
+# 2. Build provenance of the package file.
+expect pass "Package build provenance" \
+  offline gh attestation verify "$PKG" \
+    --bundle dist/package.provenance.jsonl \
+    --custom-trusted-root dist/trusted_root.jsonl \
+    --owner vikash7485
+
+# 3. A signature from anyone else must be rejected.
+expect fail "Zarf package signature, wrong signer" \
+  offline zarf package verify "$PKG" --no-color \
+    --certificate-identity "https://github.com/someone-else/repo/.github/workflows/release.yml@refs/heads/main" \
+    --certificate-oidc-issuer "$ISSUER" \
+    --trusted-root dist/trusted_root.json
+
+# 4. A changed file must be rejected.
+cp "$PKG" dist/tampered.tar.zst
+printf 'tampered' >> dist/tampered.tar.zst
+expect fail "Provenance of a tampered package" \
+  offline gh attestation verify dist/tampered.tar.zst \
+    --bundle dist/package.provenance.jsonl \
+    --custom-trusted-root dist/trusted_root.jsonl \
+    --owner vikash7485
+expect fail "Zarf signature of a tampered package" \
+  offline zarf package verify dist/tampered.tar.zst --no-color \
+    --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+    --trusted-root dist/trusted_root.json
+rm -f dist/tampered.tar.zst
+
+echo >> "$SUMMARY"
+if (( failures > 0 )); then
+  echo "**${failures} check(s) did not behave as expected.**" >> "$SUMMARY"
+  exit 1
+fi
+echo "All checks behaved as expected." >> "$SUMMARY"

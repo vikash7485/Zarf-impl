@@ -1,0 +1,19 @@
+# IMAGE_REF and PACKAGE_VERSION are filled in by the release workflow,
+# so the package always points at the exact image digest that was built and signed.
+apiVersion: zarf.dev/v1beta1
+kind: ZarfPackageConfig
+metadata:
+  name: hello-verified
+  description: Demo app released with signatures, an SBOM and provenance, for verified airgapped delivery
+  version: PACKAGE_VERSION
+
+components:
+  - name: hello
+    manifests:
+      - name: hello
+        namespace: zarf-demo
+        files:
+          - manifests/deployment.yaml
+          - manifests/service.yaml
+    images:
+      - name: IMAGE_REF
