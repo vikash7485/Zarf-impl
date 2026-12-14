@@ -78,7 +78,7 @@ zarf package deploy "$PKG" --confirm --verify=always \
 ## Two kinds of integrity check
 
 `sha256sum` and `gh attestation verify` check the exact bytes of the package file.
-`zarf package verify` checks the signed list of files inside the package. Run both:
+`zarf package verify` checks the package's signature and its own internal checksums. Run both:
 the first proves you have the exact file that was released, the second proves its contents are
 what the release workflow signed. See the [prototype results](README.md#prototype-results) for
 a case where they give different answers.
