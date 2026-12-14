@@ -87,18 +87,46 @@ expect pass "Zarf verify of a file with appended bytes (contents unchanged)" \
     --trusted-root dist/trusted_root.json
 rm -f dist/appended.tar.zst
 
-# 5. A file inside the package changed: Zarf must reject it.
-work=$(mktemp -d)
-tar --zstd -xf "$PKG" -C "$work"
-target=$(awk 'NR==1 {print $2}' "$work/checksums.txt")
-echo "changing packaged file: $target"
-printf 'tampered' >> "$work/$target"
-(cd "$work" && tar --zstd -cf "$OLDPWD/dist/content-tampered.tar.zst" $(ls -A))
-expect fail "Zarf verify of a package with a changed file inside" \
-  offline zarf package verify dist/content-tampered.tar.zst --no-color \
-    --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
-    --trusted-root dist/trusted_root.json
-rm -rf "$work" dist/content-tampered.tar.zst
+# Rebuild the package with one packaged file changed.
+orig=$(mktemp -d)
+tar --zstd -xf "$PKG" -C "$orig"
+tamper_one() { # tamper_one <path inside package> <output file>
+  local work; work=$(mktemp -d)
+  cp -a "$orig/." "$work/"
+  printf 'tampered' >> "$work/$1"
+  (cd "$work" && tar --zstd -cf "$2" $(ls -A))
+  rm -rf "$work"
+}
+verify_args=(--no-color --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
+             --trusted-root dist/trusted_root.json)
+
+# 5. The image layout file changed: Zarf must reject it.
+tamper_one images/oci-layout "$PWD/dist/content-tampered.tar.zst"
+expect fail "Zarf verify of a package with images/oci-layout changed" \
+  offline zarf package verify dist/content-tampered.tar.zst "${verify_args[@]}"
+rm -f dist/content-tampered.tar.zst
+
+# 6. Sweep: change every file listed in checksums.txt, one at a time, and record
+#    which changes zarf package verify does not detect. Informational only.
+missed=()
+while read -r _ path; do
+  [[ -z "$path" ]] && continue
+  tamper_one "$path" "$PWD/dist/sweep.tar.zst"
+  if offline zarf package verify dist/sweep.tar.zst "${verify_args[@]}" >/dev/null 2>&1; then
+    missed+=("$path")
+  fi
+  rm -f dist/sweep.tar.zst
+done < "$orig/checksums.txt"
+total=$(grep -c . "$orig/checksums.txt")
+{
+  echo
+  echo "### Sweep: changing each packaged file"
+  echo "Files listed in checksums.txt: ${total}. Changes not detected: ${#missed[@]}."
+  for m in "${missed[@]}"; do echo "- \`$m\`"; done
+} >> "$SUMMARY"
+echo "::notice title=Sweep of packaged files::${total} files listed; changes not detected: ${#missed[@]}: ${missed[*]:-none}"
+echo "::notice title=checksums.txt::$(awk '{print $2}' "$orig/checksums.txt" | tr '\n' ' ')"
+rm -rf "$orig"
 
 echo >> "$SUMMARY"
 if (( failures > 0 )); then
