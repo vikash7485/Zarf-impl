@@ -57,6 +57,11 @@ Offline checks, all run with no network access:
 | Extra bytes appended to the package file: provenance check | reject | rejected |
 | Extra bytes appended to the package file: `zarf package verify` | see below | **passed** |
 
+Deploy: `zarf init` on a kind cluster, then `zarf package deploy --verify=always` with the expected
+signer identity and the carried trusted root. The signature was accepted, the app was deployed from the
+package alone, and it answered over HTTP. Latest full run:
+[49281612223](https://github.com/vikash7485/Zarf-impl/actions/runs/49281612223).
+
 ### What I learned
 
 *   **Keyless works end to end, offline.** Zarf v1.1.0 can sign a package keyless from GitHub Actions and verify it with no network, as long as the Sigstore trusted root travels with the package.
