@@ -70,19 +70,35 @@ expect fail "Zarf package signature, wrong signer" \
     --certificate-oidc-issuer "$ISSUER" \
     --trusted-root dist/trusted_root.json
 
-# 4. A changed file must be rejected.
-cp "$PKG" dist/tampered.tar.zst
-printf 'tampered' >> dist/tampered.tar.zst
-expect fail "Provenance of a tampered package" \
-  offline gh attestation verify dist/tampered.tar.zst \
+# 4. Extra bytes appended to the archive file.
+#    The file digest changes, so file-level provenance must reject it.
+#    Zarf verifies the files inside the package, which are unchanged, so it accepts it.
+#    Both results are expected: they are two different kinds of integrity check.
+cp "$PKG" dist/appended.tar.zst
+printf 'tampered' >> dist/appended.tar.zst
+expect fail "Provenance of a file with appended bytes" \
+  offline gh attestation verify dist/appended.tar.zst \
     --bundle dist/package.provenance.jsonl \
     --custom-trusted-root dist/trusted_root.jsonl \
     --owner vikash7485
-expect fail "Zarf signature of a tampered package" \
-  offline zarf package verify dist/tampered.tar.zst --no-color \
+expect pass "Zarf verify of a file with appended bytes (contents unchanged)" \
+  offline zarf package verify dist/appended.tar.zst --no-color \
     --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
     --trusted-root dist/trusted_root.json
-rm -f dist/tampered.tar.zst
+rm -f dist/appended.tar.zst
+
+# 5. A file inside the package changed: Zarf must reject it.
+work=$(mktemp -d)
+tar --zstd -xf "$PKG" -C "$work"
+target=$(awk 'NR==1 {print $2}' "$work/checksums.txt")
+echo "changing packaged file: $target"
+printf 'tampered' >> "$work/$target"
+(cd "$work" && tar --zstd -cf "$OLDPWD/dist/content-tampered.tar.zst" $(ls -A))
+expect fail "Zarf verify of a package with a changed file inside" \
+  offline zarf package verify dist/content-tampered.tar.zst --no-color \
+    --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+    --trusted-root dist/trusted_root.json
+rm -rf "$work" dist/content-tampered.tar.zst
 
 echo >> "$SUMMARY"
 if (( failures > 0 )); then
