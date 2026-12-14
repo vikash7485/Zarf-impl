@@ -30,6 +30,39 @@ graph LR
     I --> J[zarf package deploy]
 ```
 
+## Prototype
+
+Before applying, I built a small working version of reference workflow 1, to find out where the
+hard parts are. Everything runs in GitHub Actions: [release.yml](.github/workflows/release.yml).
+
+| Job | What it does |
+| :--- | :--- |
+| `release` | Builds a small Go service into an image, signs it with cosign keyless, attaches an SPDX SBOM and SLSA build provenance, packages the exact image digest with Zarf v1.1.0, signs the Zarf package keyless, attests the package file, collects the Sigstore trusted root, and publishes to GHCR |
+| `verify-offline` | Runs every check inside a container started with `--network none`, using only the release files ([verify-offline.sh](scripts/verify-offline.sh)) |
+| `deploy` | `zarf init` on a kind cluster, then `zarf package deploy --verify=always` with the expected signer identity |
+
+Consumer instructions: [VERIFY.md](VERIFY.md).
+
+### Prototype results
+
+Offline checks, all run with no network access:
+
+| Check | Expected | Result |
+| :--- | :--- | :--- |
+| Container really has no network | no connection | no connection |
+| Zarf package keyless signature, right signer | pass | pass |
+| SLSA provenance of the package file | pass | pass |
+| Zarf package signature, wrong signer identity | reject | rejected |
+| A file inside the package changed | reject | rejected (checksum mismatch) |
+| Extra bytes appended to the package file: provenance check | reject | rejected |
+| Extra bytes appended to the package file: `zarf package verify` | see below | **passed** |
+
+### What I learned
+
+*   **Keyless works end to end, offline.** Zarf v1.1.0 can sign a package keyless from GitHub Actions and verify it with no network, as long as the Sigstore trusted root travels with the package.
+*   **Two kinds of integrity give two different answers.** Appending bytes to the package file changes its digest, so the file's provenance check rejects it, but `zarf package verify` passes, because Zarf checks the signed list of files *inside* the package, which did not change. Neither tool is wrong, but a consumer who runs only one of them is checking something different from one who runs the other. The release docs should say which to run and why: [VERIFY.md](VERIFY.md#two-kinds-of-integrity-check) asks for both.
+*   **Trust material comes in two shapes.** `gh attestation trusted-root` writes a JSON Lines file with more than one trusted root, while Zarf takes a single `TrustedRoot` JSON, so the workflow picks out the Sigstore public-good root for Zarf. For now the release ships both files. Whether one file can serve both tools is the next thing to test, because every extra file is one more thing a consumer can forget to carry.
+
 ## Plan at a glance
 
 | Phase | Weeks | Focus | Key deliverable |

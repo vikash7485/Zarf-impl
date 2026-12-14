@@ -68,8 +68,8 @@ gh attestation verify "$PKG" --owner vikash7485 \
   --bundle package.provenance.jsonl \
   --custom-trusted-root trusted_root.jsonl
 
-# Deploy. --verify always refuses an unsigned or wrongly signed package.
-zarf package deploy "$PKG" --confirm --verify always \
+# Deploy. --verify=always refuses an unsigned or wrongly signed package.
+zarf package deploy "$PKG" --confirm --verify=always \
   --certificate-identity "$ID" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --trusted-root trusted_root.json

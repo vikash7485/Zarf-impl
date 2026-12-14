@@ -207,7 +207,7 @@ jobs:
         run: |
           set -o pipefail
           if ! zarf package deploy dist/zarf-package-*.tar.zst --confirm --no-color \
-            --verify always \
+            --verify=always \
             --certificate-identity "${{ needs.release.outputs.identity }}" \
             --certificate-oidc-issuer "$OIDC_ISSUER" \
             --trusted-root dist/trusted_root.json 2>&1 | tee deploy.log; then
