@@ -22,11 +22,21 @@ offline() {
 
 expect() { # expect pass|fail "description" command...
   local want=$1 desc=$2; shift 2
+  local log; log=$(mktemp)
   echo "::group::${desc}"
-  if "$@"; then got=pass; else got=fail; fi
+  if "$@" >"$log" 2>&1; then got=pass; else got=fail; fi
+  cat "$log"
   echo "::endgroup::"
   if [[ "$got" == "$want" ]]; then mark="OK"; else mark="UNEXPECTED"; failures=$((failures + 1)); fi
   printf '| %s | expected %s, got %s | %s |\n' "$desc" "$want" "$got" "$mark" >> "$SUMMARY"
+  # Also report as an annotation, so the result is visible on the run page.
+  local tail; tail=$(tail -c 600 "$log" | tr '\n' ' ' | sed 's/%/%25/g')
+  if [[ "$mark" == "OK" ]]; then
+    echo "::notice title=${desc}::expected ${want}, got ${got}. ${tail}"
+  else
+    echo "::error title=${desc}::expected ${want}, got ${got}. ${tail}"
+  fi
+  rm -f "$log"
 }
 
 {
