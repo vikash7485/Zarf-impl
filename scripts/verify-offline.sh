@@ -93,7 +93,14 @@ tar --zstd -xf "$PKG" -C "$orig"
 tamper_one() { # tamper_one <path inside package> <output file>
   local work; work=$(mktemp -d)
   cp -a "$orig/." "$work/"
-  printf 'tampered' >> "$work/$1"
+  # Change bytes in place, keeping the size (appended bytes may never be read).
+  local f="$work/$1" size
+  size=$(stat -c %s "$f")
+  if (( size >= 8 )); then
+    printf 'XXXXXXXX' | dd of="$f" bs=1 seek=$(( size / 2 )) conv=notrunc status=none
+  else
+    printf 'X' | dd of="$f" bs=1 seek=0 conv=notrunc status=none
+  fi
   (cd "$work" && tar --zstd -cf "$2" $(ls -A))
   rm -rf "$work"
 }

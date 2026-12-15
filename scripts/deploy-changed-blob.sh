@@ -29,7 +29,11 @@ try() { # try <label> <blob file name>
   local label=$1 blob=$2 work log result
   work=$(mktemp -d); log=$(mktemp)
   cp -a "$orig/." "$work/"
-  printf 'tampered' >> "$work/images/blobs/sha256/$blob"
+  # Change bytes in place, keeping the size: readers limited to the blob's
+  # recorded size would never see bytes appended at the end.
+  local f="$work/images/blobs/sha256/$blob" size
+  size=$(stat -c %s "$f")
+  printf 'XXXXXXXX' | dd of="$f" bs=1 seek=$(( size / 2 )) conv=notrunc status=none
   (cd "$work" && tar --zstd -cf "$OLDPWD/dist/changed-blob.tar.zst" $(ls -A))
   if zarf package deploy dist/changed-blob.tar.zst "${args[@]}" >"$log" 2>&1; then
     result=accepted
