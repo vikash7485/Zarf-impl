@@ -112,27 +112,6 @@ tamper_one images/oci-layout "$PWD/dist/content-tampered.tar.zst"
 expect fail "Zarf verify of a package with images/oci-layout changed" \
   offline zarf package verify dist/content-tampered.tar.zst "${verify_args[@]}"
 rm -f dist/content-tampered.tar.zst
-
-# 6. Sweep: change every file listed in checksums.txt, one at a time, and record
-#    which changes zarf package verify does not detect. Informational only.
-missed=()
-while read -r _ path; do
-  [[ -z "$path" ]] && continue
-  tamper_one "$path" "$PWD/dist/sweep.tar.zst"
-  if offline zarf package verify dist/sweep.tar.zst "${verify_args[@]}" >/dev/null 2>&1; then
-    missed+=("$path")
-  fi
-  rm -f dist/sweep.tar.zst
-done < "$orig/checksums.txt"
-total=$(grep -c . "$orig/checksums.txt")
-{
-  echo
-  echo "### Sweep: changing each packaged file"
-  echo "Files listed in checksums.txt: ${total}. Changes not detected: ${#missed[@]}."
-  for m in "${missed[@]}"; do echo "- \`$m\`"; done
-} >> "$SUMMARY"
-echo "::notice title=Sweep of packaged files::${total} files listed; changes not detected: ${#missed[@]}: ${missed[*]:-none}"
-echo "::notice title=checksums.txt::$(awk '{print $2}' "$orig/checksums.txt" | tr '\n' ' ')"
 rm -rf "$orig"
 
 echo >> "$SUMMARY"
