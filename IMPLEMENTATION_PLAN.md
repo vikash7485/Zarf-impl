@@ -6,303 +6,279 @@
 **Mentor:** Brandt Keller  
 **Program page:** [LFX Mentorship – Zarf](https://mentorship.linuxfoundation.org/programs/e8f6ac3e-fd43-47d2-b0e0-a5ae4a7d3eaa)
 
+This is the same plan as in my cover letter, kept here so it is easy to link and read on GitHub.
+
 ## Table of Contents
-1. [Prior Work](#1-prior-work)
-2. [Understanding the Problem: Trusting a Release](#2-understanding-the-problem-trusting-a-release)
-3. [Proposed Design: From Release to Verified Deployment](#3-proposed-design-from-release-to-verified-deployment)
-4. [Action Plan: The Producer Side](#4-action-plan-the-producer-side)
-5. [Action Plan: The Consumer Side](#5-action-plan-the-consumer-side)
-6. [Action Plan: Working Upstream](#6-action-plan-working-upstream)
-7. [12-Week Implementation Plan](#7-12-week-implementation-plan)
-8. [Testing & Validation Strategy](#8-testing--validation-strategy)
-9. [Risks and Mitigations](#9-risks-and-mitigations)
-10. [Core Deliverables & Stretch Goals](#10-core-deliverables--stretch-goals)
+1. [Summary](#1-summary)
+2. [Prior Work](#2-prior-work)
+3. [Proof of Concept](#3-proof-of-concept)
+4. [The Problem](#4-the-problem)
+5. [Design](#5-design)
+6. [Reference Workflow 1: A New Release Process](#6-reference-workflow-1-a-new-release-process)
+7. [Reference Workflow 2: An Add-on for Existing Pipelines](#7-reference-workflow-2-an-add-on-for-existing-pipelines)
+8. [What a Release Will Contain](#8-what-a-release-will-contain)
+9. [How a User Will Verify It](#9-how-a-user-will-verify-it)
+10. [Pilot Projects](#10-pilot-projects)
+11. [Deliverables](#11-deliverables)
+12. [12-Week Timeline](#12-12-week-timeline)
+13. [Testing and Success Criteria](#13-testing-and-success-criteria)
+14. [Risks](#14-risks)
+15. [My View on the Open Design Questions](#15-my-view-on-the-open-design-questions)
+16. [Staying in Touch](#16-staying-in-touch)
 
 ---
 
-## 1. Prior Work
+## 1. Summary
 
-### Open source delivery work
-I contribute to [PipeCD](https://github.com/pipe-cd/pipecd), a CNCF continuous delivery project, with **10 merged pull requests** and 2 in review ([all PRs](https://github.com/pipe-cd/pipecd/pulls?q=is%3Apr+author%3Avikash7485)). The most relevant:
-
-*   **Image references and registries:** Fixed container image parsing for registries with a port in the Lambda deployment ([#7613](https://github.com/pipe-cd/pipecd/pull/7613), merged), then followed the same bug into the Cloud Run and v0 Kubernetes code paths ([#7633](https://github.com/pipe-cd/pipecd/pull/7633), in review). Release artifacts are found through exactly these references, so getting them right matters for verification too.
-*   **Deploy engine behaviour:** Scoped pipeline stage timeouts to their own stage in pipedv1 ([#7688](https://github.com/pipe-cd/pipecd/pull/7688), merged), and made pipedv1 report a failure when the planner cannot prepare the deploy source, instead of failing silently ([#7649](https://github.com/pipe-cd/pipecd/pull/7649), in review).
-*   **Web UI fixes and tests:** Several bug fixes and unit tests in the PipeCD web UI, for example [#7276](https://github.com/pipe-cd/pipecd/pull/7276) and [#7145](https://github.com/pipe-cd/pipecd/pull/7145).
-
-### Hands-on with Zarf
-Before applying, I set up Zarf on a local kind cluster, ran `zarf init`, built and deployed one of the example packages from the Zarf repository, rebuilt it with a cosign signing key, verified the signed package with the public key before deploying it, and inspected the SBOM that Zarf generates.
-
-### Prototype of reference workflow 1
-I then built a [small working prototype](README.md#prototype) in this repository. A GitHub Actions workflow builds a Go service into an image, signs it with cosign keyless, attaches an SPDX SBOM and SLSA provenance, packages the exact image digest with Zarf v1.1.0, signs the Zarf package keyless, attests the package file and publishes it. A second job then verifies everything inside a container with **no network at all**, using only the release files, and checks that a wrong signer and a changed file are rejected.
-
-### Gaps I Found
-*   **Two integrity checks, two answers:** appending bytes to the package file makes its provenance check fail, but `zarf package verify` still passes, because Zarf checks the package's signature and its own internal checksums, not the bytes of the archive file. Changing `images/oci-layout` inside the package is rejected by Zarf. A consumer running only one of the two checks is checking something different, so release docs must say which to run and why.
-*   **Trust material in two shapes:** `gh attestation trusted-root` writes several roots as JSON Lines, while Zarf takes one `TrustedRoot` JSON. The prototype ships both. Every extra file is one more thing to forget when carrying a release into an airgap.
-*   **An easy flag mistake:** `zarf package deploy --verify always` fails with "accepts at most 1 arg(s)", because the flag's value is optional and must be written `--verify=always`. Consumer docs have to get this exact detail right.
-
-### What this taught me
-*   **Zarf can only carry what the upstream project publishes.** If a project does not sign its images or publish SBOMs and provenance, there is nothing for the consumer to verify, however good the packaging is.
-*   **Verification has two layers.** The Zarf package can be signed as a whole, but each artifact inside it also has its own origin. A consumer needs to trust both: "this is the package the project released" and "each image in it was built by the project's pipeline".
-*   **Offline changes what "verify" means.** Keyless signatures are normally checked against Sigstore's public services. In an airgapped environment, everything needed for that check has to be carried in with the release.
+| | |
+| :--- | :--- |
+| **Open source** | Contributor to PipeCD (CNCF), with 10 merged pull requests in Go and TypeScript |
+| **Proof of concept** | A working version of reference workflow 1: keyless signing of an image and a Zarf package, SBOM and SLSA provenance, offline verification, and deploy with `--verify=always` |
+| **Plan** | Follows the project's 12-week outline, from learning Zarf to upstream pull requests |
+| **Availability** | 25 hours a week, January to April 2027 |
 
 ---
 
-## 2. Understanding the Problem: Trusting a Release
+## 2. Prior Work
 
-A release is where a project hands its software to the people who deploy it. A single release may contain binaries, container images, Helm charts, SBOMs and signatures. The people deploying it need to answer three questions before they deploy:
+I contribute to [PipeCD](https://github.com/pipe-cd/pipecd), a CNCF continuous delivery project, with **10 merged pull requests** and 2 in review ([all PRs](https://github.com/pipe-cd/pipecd/pulls?q=is%3Apr+author%3Avikash7485)). The ones closest to this project:
 
-1.  **What belongs together?** Which artifacts make up this release, at which exact versions and digests?
-2.  **Where did it come from?** Was each artifact built by the project's own pipeline, from the expected source?
-3.  **Can I check it myself?** Can I verify all of this using only the project's documentation, including in an environment with no internet access?
+*   **Image references and registries:** fixed image parsing for registries that have a port, in the Lambda deployment ([#7613](https://github.com/pipe-cd/pipecd/pull/7613)). Then I found the same bug in the Cloud Run and Kubernetes code, fixed it there too, and added support for images pinned by digest ([#7633](https://github.com/pipe-cd/pipecd/pull/7633), in review).
+*   **Deploy engine:** made each pipeline stage's timeout apply only to that stage in pipedv1 ([#7688](https://github.com/pipe-cd/pipecd/pull/7688)), and made pipedv1 report a failed deployment when it cannot prepare the deploy source, instead of failing silently ([#7649](https://github.com/pipe-cd/pipecd/pull/7649), in review).
+*   **Web UI:** bug fixes and unit tests, for example [#7276](https://github.com/pipe-cd/pipecd/pull/7276) and [#7145](https://github.com/pipe-cd/pipecd/pull/7145).
 
-Today, many projects answer these questions partly or not at all, and each in its own way. This project produces a release process that answers all three, shows it working, and helps OpenSSF projects adopt it.
-
----
-
-## 3. Proposed Design: From Release to Verified Deployment
-
-```mermaid
-graph TD
-    subgraph SG1 [Producer: project release pipeline]
-        SRC[Tagged source]
-        BUILD[Build artifacts]
-        SIGN["Sign artifacts (cosign keyless)"]
-        EVID["Evidence: SBOM (Syft) + provenance (SLSA)"]
-        PKG["Zarf package: artifacts + evidence"]
-        PKGSIGN[Sign Zarf package]
-        PUB[Publish to OCI registry + release page]
-    end
-
-    subgraph SG2 [Consumer: connected side]
-        PULL[Pull package]
-        VERIFY1[Verify package and artifact signatures]
-        BUNDLE["Collect trust material: bundles + trusted root"]
-    end
-
-    subgraph SG3 [Consumer: airgapped side]
-        CARRY[Carry package + trust material]
-        VERIFY2[Verify offline]
-        DEPLOY[zarf package deploy]
-    end
-
-    SRC --> BUILD --> SIGN --> EVID --> PKG --> PKGSIGN --> PUB
-    PUB --> PULL --> VERIFY1 --> BUNDLE --> CARRY --> VERIFY2 --> DEPLOY
-```
-
-### The "Verify Using Only the Docs" Rule
-Every step a consumer takes must be written in the project's own documentation. During testing I will follow only those documents, never my own knowledge of how the release was built. If a step cannot be done from the docs, that is a gap to fix.
+Before applying, I also installed Zarf on a kind cluster, ran `zarf init`, deployed an example package, signed one with a cosign key and verified it before deploying.
 
 ---
 
-## 4. Action Plan: The Producer Side
+## 3. Proof of Concept
 
-### 4.1 Reference Workflow 1: A New Release Process
-For projects that do not yet have a release process, a GitHub Actions workflow that runs on a version tag and:
+This repository is a working version of reference workflow 1 ([README](README.md#prototype)). On every version tag, GitHub Actions:
 
-*   **Builds** the project's artifacts and pushes container images by digest, not only by tag.
-*   **Signs** each artifact with Sigstore keyless signing, so the signature is tied to the workflow's identity (repository, workflow and ref) instead of a long-lived key that maintainers must protect.
-*   **Records evidence:** an SBOM for each artifact with Syft, and SLSA build provenance with GitHub's attestation action.
-*   **Packages** the artifacts into a Zarf package, signs the package, and publishes it to an OCI registry.
-*   **Publishes** a release page that lists every artifact, its digest, and the exact commands to verify it.
+*   builds a small Go web service into a container image and pushes it by digest,
+*   signs the image with cosign keyless, and adds an SBOM (SPDX) and SLSA build provenance,
+*   puts that exact image into a Zarf package, signs the package keyless, and publishes it to GHCR with all the evidence files on the release page,
+*   in a second job, checks everything inside a container with **no network at all**, using only the release files,
+*   in a third job, deploys the package to a kind cluster with `zarf package deploy --verify=always` and checks that the app answers.
 
-### 4.2 Reference Workflow 2: An Add-on for Existing Pipelines
-For projects that already build and publish releases:
+**Results** from the [v0.1.1 run](https://github.com/vikash7485/Zarf-impl/actions/runs/49479717420):
 
-*   **No change to how they build.** The add-on runs after the project's existing build-and-publish steps and works from the published digests.
-*   **Small steps, one at a time.** Signing, SBOMs, provenance and the Zarf package are separate jobs, so a project can adopt one step and add the rest later.
-*   **Pilot-tested.** The add-on is validated against at least one real OpenSSF project's pipeline before it is written up.
+| What I tested | Expected | Result |
+| :--- | :--- | :--- |
+| Verification container really has no network | no network | Confirmed |
+| Zarf package signature, correct signer, offline | pass | Passed |
+| SLSA provenance of the package, offline | pass | Passed |
+| Same package, wrong signer identity | fail | Rejected |
+| The `images/oci-layout` file inside the package changed | fail | Rejected |
+| Extra bytes added to the package file | fail | Provenance rejected it, `zarf package verify` passed |
+| Deploy with `--verify=always` on kind | app runs | App answered over HTTP |
 
-### 4.3 Secure Release Best Practices
-A short guide, independent of any one tool, covering: versioning and immutable digests, what to sign and how, which evidence to publish, where to publish it, and how to document verification for consumers. Zarf is shown as one way a downstream consumer carries the release and its evidence into a deployment environment.
+![The checks as they show up in the run on GitHub](docs/images/checks.png)
+*The checks as they show up in the run on GitHub. Each one prints what I expected and what actually happened.*
 
----
+![The v0.1.1 run](docs/images/run.png)
+*The v0.1.1 run: release, verify-offline and deploy all passed in under 4 minutes.*
 
-## 5. Action Plan: The Consumer Side
-
-### 5.1 Connected Verification
-Starting from a published release and its documentation only:
-
-*   Find the release and the full list of artifacts that belong to it.
-*   Verify the Zarf package signature, then each artifact's signature against the expected workflow identity.
-*   Check the SBOM and provenance for each artifact.
-
-### 5.2 Offline Verification and Deployment
-The core experiment of the project: find out exactly what must travel together.
-
-*   **Trust material:** the signature bundles (signature, certificate and transparency log proof) and the Sigstore trusted root needed to verify keyless signatures with no network.
-*   **Test it for real:** move the package and trust material into an environment with networking switched off, verify there, and deploy with `zarf package deploy`.
-*   **Write down the result:** a checklist of exactly which files are needed, which are optional, and what fails if one is missing.
+### What the proof of concept taught me
+*   **Two checks can disagree.** When I added bytes to the package file, the provenance check failed but `zarf package verify` passed, because Zarf checks the signature and its own checksums, not the whole file. A user who runs only one of them is checking something different, so the docs must say which to run.
+*   **Offline keyless verification works only if you carry the trusted root.** And it comes in two shapes: the GitHub CLI wants several roots as JSON Lines, Zarf wants one JSON file. Every extra file is something a user can forget.
+*   **Small details break things.** `--verify always` fails, it has to be written `--verify=always`. The image also needed a numeric user ID to run as non-root. Docs have to get these exactly right.
 
 ---
 
-## 6. Action Plan: Working Upstream
+## 4. The Problem
 
-### 6.1 Choosing Pilots
-*   Look for OpenSSF projects whose releases are used to deploy or run software, for example projects that ship container images or Helm charts.
-*   For each candidate, record what it publishes today: artifacts, signatures, SBOMs, provenance and verification docs.
-*   Choose the first pilot with the mentor, preferring a project whose maintainers are active and open to release changes.
+Before someone deploys a release, they should be able to answer three questions:
 
-### 6.2 Contributing Changes
-*   **Issue first:** open an issue describing the concrete gap and the proposed change, following each project's contribution rules.
-*   **Then pull requests:** covering release automation, published assets and evidence, and consumer documentation, including offline steps where they apply.
-*   **Second pilot:** if time allows, take one with a different release model (for example a CLI binary rather than container images).
+1.  **Which files belong to this release?**
+2.  **Were they built by the project's own pipeline?**
+3.  **Can I check this myself, using only the project's docs, even without internet?**
+
+From what I have seen, most projects only answer some of these. My goal is a release process that answers all three, and to help real OpenSSF projects start using it.
 
 ---
 
-## 7. 12-Week Implementation Plan
+## 5. Design
 
-Dates assume week 1 starts on 4 January 2027, which puts the end of week 12 on 26 March, leaving buffer before the term ends on 30 April.
+The project side signs everything and publishes evidence. The user side verifies it, first online, then on a machine with no network, and only then deploys. My proof of concept already does all three rows for one small app. The mentorship is about making this work for real OpenSSF projects.
 
-```mermaid
-gantt
-    title Zarf Secure Delivery 12-Week Roadmap (2027)
-    dateFormat YYYY-MM-DD
-    axisFormat %d %b
+![From a project's release to a verified deploy in an airgapped environment](docs/images/design.png)
 
-    section Phase 1 Learn and Survey
-    Zarf packaging and Sigstore deep dive :p1, 2027-01-04, 14d
-    Survey OpenSSF release processes      :p1b, 2027-01-11, 7d
+---
 
-    section Phase 2 Design
-    Best practices draft                  :p2, 2027-01-18, 14d
-    Design both workflows                 :p2b, 2027-01-18, 14d
+## 6. Reference Workflow 1: A New Release Process
 
-    section Phase 3 Build and Validate
-    Standalone workflow                   :p3, 2027-02-01, 14d
-    Consumer verification                 :p3b, 2027-02-08, 7d
-    Add-on workflow and pilot             :p4, 2027-02-15, 14d
-    Offline verify and deploy             :p4b, 2027-02-22, 7d
+For a project with no release process yet. It runs when a maintainer pushes a version tag. Each step below already works in my proof of concept. In the mentorship I will make it general and write it up properly.
 
-    section Phase 4 Upstream and Deliver
-    Upstream issues and PRs               :p5, 2027-03-01, 21d
-    Publish guide and examples            :p6, 2027-03-22, 5d
-```
-
-### Roadmap Summary
-
-| Phase | Weeks | Focus Area | Key Deliverable |
+| # | Step | How | Output |
 | :--- | :--- | :--- | :--- |
-| **Phase 1** | 1–2 | Learn & Survey | Zarf and Sigstore notes, and a survey of how 3–4 OpenSSF projects release today |
-| **Phase 2** | 3–4 | Design | Draft best-practices guide and the design of both reference workflows |
-| **Phase 3** | 5–8 | Build & Validate | Both workflows working, consumer verification tested, offline deploy proven |
-| **Phase 4** | 9–12 | Upstream & Deliver | Upstream issues and PRs, published guide, examples and verification steps |
+| 1 | Work out version and signer | Version from the tag. Signer identity is the workflow path and ref, which is what Fulcio writes into the certificate. | version, signer identity |
+| 2 | Build and push the image | `docker/build-push-action`, keep the digest, never deploy by tag only | `image@sha256` digest |
+| 3 | Sign the image | `cosign sign --yes image@digest`, keyless with the GitHub OIDC token | signature in the registry |
+| 4 | SBOM | Syft (`anchore/sbom-action`), SPDX JSON, attached with `actions/attest-sbom` | `image.sbom.spdx.json` |
+| 5 | Build provenance | `actions/attest-build-provenance` for the image (SLSA) | attestation in the registry |
+| 6 | Zarf package | Pin `zarf.yaml` to `image@digest`, then `zarf package create --keyless --identity-token` | signed `.tar.zst` package |
+| 7 | Provenance of the package file | `actions/attest-build-provenance` on the `.tar.zst` file | `package.provenance.jsonl` |
+| 8 | Trust material for offline | `gh attestation trusted-root`, plus the single Sigstore root Zarf needs | `trusted_root.json(l)` |
+| 9 | Publish | `zarf package publish` to the OCI registry, and attach all files to the release page | OCI package + release page |
 
-### Staying in Touch
-*   **Weekly update:** a short written note to the mentor on what is done, what is next and what is blocked.
-*   **Zarf community:** share progress in the Zarf community channels and meetings.
-
----
-
-### Phase 1: Learn and Survey
-
-#### Weeks 1–2: Zarf, Sigstore and Today's Releases
-**Tasks:**
-- Study Zarf's packaging model: how packages are created, signed, published to OCI and deployed. The prototype already runs, so this starts from working code.
-- Study cosign keyless signing, signature bundles, trusted roots and offline verification.
-- Survey how 3–4 OpenSSF projects publish releases today: what they sign, what evidence they publish, how they document verification.
-
-**Deliverables:**
-- Short notes on the Zarf and Sigstore features the workflows will use.
-- A survey table of the chosen projects and their gaps.
-
-### Phase 2: Design
-
-#### Weeks 3–4: Best Practices and Workflow Design
-**Tasks:**
-- Draft the secure release best practices.
-- Design both reference workflows, step by step.
-- Agree the first pilot project with the mentor.
-
-**Deliverables:**
-- Best-practices draft for mentor review.
-- Workflow designs, with diagrams.
-- Chosen first pilot.
-
-### Phase 3: Build and Validate
-
-#### Weeks 5–6: Standalone Workflow and Consumer Check
-**Tasks:**
-- Build reference workflow 1 in a public example repository.
-- Publish a test release and its Zarf package.
-- Follow only the published docs to find, retrieve and verify the release.
-
-**Deliverables:**
-- Working standalone workflow.
-- Consumer verification walkthrough, with any doc gaps fixed.
-
-#### Weeks 7–8: Add-on Workflow, Pilot and Offline Test
-**Tasks:**
-- Build reference workflow 2 on top of an existing pipeline.
-- Validate it against the pilot project's pipeline.
-- Run the offline test: verify and deploy with networking switched off.
-
-**Deliverables:**
-- Working add-on workflow, validated with the pilot.
-- Offline checklist: exactly which files must travel together.
-
-### Phase 4: Upstream and Deliver
-
-#### Weeks 9–11: Upstream Contributions
-**Tasks:**
-- Open issues in pilot projects describing concrete gaps and proposed changes.
-- Submit pull requests for release automation, published evidence and consumer docs.
-- Respond to maintainer feedback, and take on a second pilot if it uses a different release model.
-
-**Deliverables:**
-- Upstream issues and pull requests in at least one OpenSSF project.
-
-#### Week 12: Publish
-**Tasks:**
-- Finalise the guide, both examples and the consumer verification steps.
-- Present the results to the Zarf community.
-
-**Deliverables:**
-- Published guide, examples and verification steps.
-- Final presentation.
+Permissions are kept to the minimum per job: `id-token: write` only where signing happens, `packages: write` only for publishing. Every action and tool is pinned to a version (Zarf v1.1.0 today), so a release can be rebuilt the same way later.
 
 ---
 
-## 8. Testing & Validation Strategy
+## 7. Reference Workflow 2: An Add-on for Existing Pipelines
 
-1.  **Docs-only verification:** every consumer test follows only the published documentation.
-2.  **Negative tests:** verification must fail on purpose for a tampered artifact, a wrong signer identity and a missing piece of trust material.
-3.  **Real offline test:** verify and deploy with networking switched off, not just simulated.
-4.  **Pinned versions:** pin tool and action versions in the workflows, so results can be repeated.
-5.  **Mentor and maintainer review:** review the design and guidance before anything is proposed upstream.
+Most OpenSSF projects already build and publish releases, and they will not rewrite that. So workflow 2 does not build anything. It starts from what the project already published:
 
----
-
-## 9. Risks and Mitigations
-
-### 9.1 Pilot Maintainers Have Little Time
-*   **The Risk:** Upstream changes wait a long time for review.
-*   **Mitigation:** Pick pilots with active maintainers, open issues early (by week 9 at the latest), and keep each pull request small.
-*   **Fallback:** If a pilot stalls, show the add-on workflow on a fork of that project and document the result, while the upstream PR stays open.
-
-### 9.2 Offline Verification Is Harder Than Expected
-*   **The Risk:** Some tools still need network access during keyless verification, or the trust material is hard to package.
-*   **Mitigation:** Start testing offline in week 6, not week 8, so problems show up early.
-*   **Fallback:** Document key-based verification as the offline path and record exactly what keyless verification still needs.
-
-### 9.3 Guidance Becomes Tied to One Tool
-*   **The Risk:** The best practices only make sense for GitHub Actions or for Zarf.
-*   **Mitigation:** Write the guide around what to publish and why, and keep tool-specific steps in the examples.
-
-### 9.4 Tool Changes During the Term
-*   **The Risk:** Zarf, cosign or GitHub's attestation features change between versions.
-*   **Mitigation:** Pin versions and note them in every example.
+*   **Input:** the release tag and the list of image references the project already pushed. The add-on resolves each one to a digest first, so everything after that points to exact bytes.
+*   **Separate jobs** for signing, SBOM, provenance and the Zarf package. A project can turn on only signing first, and add the rest later, by setting inputs to true or false.
+*   **Reusable:** written as a GitHub Actions reusable workflow (`workflow_call`), so a project adds it with a few lines after its own release job, without changing its build.
+*   **Tested on the pilot** first on a fork of the pilot project, then proposed upstream as a small PR.
 
 ---
 
-## 10. Core Deliverables & Stretch Goals
+## 8. What a Release Will Contain
 
-### Core Deliverables
-1.  **Secure Release Best Practices:** a published guide.
-2.  **Reference Workflow 1:** a standalone release process, working end to end in a public repository.
-3.  **Reference Workflow 2:** an add-on for an existing pipeline, validated with at least one OpenSSF pilot.
-4.  **Consumer Verification Guide:** including fully offline verification and deployment.
-5.  **Upstream Contributions:** issues and pull requests in at least one OpenSSF project.
+The guide will ask projects to publish this set of files. My [v0.1.1 release](https://github.com/vikash7485/Zarf-impl/releases/tag/v0.1.1) already has all of them:
 
-### Stretch Goals
-1.  **Second pilot:** a project with a different release model.
-2.  **Reusable workflow:** package workflow 2 as a reusable GitHub Actions workflow that other projects can call in one line.
+| File | Why the user needs it |
+| :--- | :--- |
+| `zarf-package-<name>-<arch>-<version>.tar.zst` | The Zarf package: images by digest, manifests and SBOMs, signed keyless |
+| `package.provenance.jsonl` | Sigstore bundle with SLSA provenance of the package file, for offline checks |
+| `trusted_root.json` | The Sigstore trusted root in the shape Zarf reads, needed with no network |
+| `trusted_root.jsonl` | The same trust material in the shape the GitHub CLI reads |
+| `image.sbom.spdx.json` | SBOM of each image, so users can see what is inside |
+| `signer-identity.txt` | The only workflow identity the user should accept |
+| `SHA256SUMS` | Digest of the package file, the simplest first check |
+
+![The v0.1.1 release page](docs/images/release.png)
+
+One open question I want to settle with my mentor: whether the trusted root should also travel inside the Zarf package, so there are fewer loose files to forget.
+
+### Metadata that changes after the release
+Signatures, SBOMs and provenance are fixed on the day of the release. Some supply chain metadata is not. A vulnerability scan is only true for the day it ran, and a VEX document can change later when the project finds out a CVE does not actually affect it. The guide will cover this kind of metadata too:
+
+*   Publish it as a signed attestation attached to the image digest, so it can be updated without making a new release.
+*   Show the user how to fetch the latest scan and VEX for a release before carrying it into an airgap, and how to check who signed them.
+*   Work out with my mentor how Zarf should carry this metadata, and what an airgapped user should do when it is out of date.
+
+---
+
+## 9. How a User Will Verify It
+
+These are the commands my proof of concept runs today. The guide will explain each line. See [VERIFY.md](VERIFY.md) for the full version.
+
+**On a connected machine:**
+```bash
+ID="https://github.com/<org>/<repo>/.github/workflows/release.yml@refs/tags/v${VERSION}"
+sha256sum -c SHA256SUMS
+gh attestation verify "$PKG" --owner <org>
+zarf package verify "$PKG" \
+  --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**In the airgapped environment, with no network:**
+```bash
+zarf package verify "$PKG" --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --trusted-root trusted_root.json
+gh attestation verify "$PKG" --owner <org> \
+  --bundle package.provenance.jsonl --custom-trusted-root trusted_root.jsonl
+zarf package deploy "$PKG" --confirm --verify=always \
+  --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --trusted-root trusted_root.json
+```
+
+The guide will say clearly why both kinds of check are needed: `sha256sum` and `gh attestation verify` prove you have the exact file that was released, and `zarf package verify` proves its contents are what the workflow signed.
+
+---
+
+## 10. Pilot Projects
+
+In weeks 1–2 I will look at 3–4 OpenSSF projects that ship container images or Helm charts. For each one I will record: what it ships, whether it is signed, whether it publishes SBOMs and provenance, whether it has verification docs, and whether those steps work offline. We pick the first pilot from that table.
+
+*   **Good pilot:** active maintainers, releases at least every few months, ships images, and is missing one or two pieces (for example signs images but publishes no SBOM or verify steps).
+*   **How I approach maintainers:** an issue first that shows the exact gap and a small proposal, linked to the guide. No large PR without agreement.
+*   **Small PRs:** one PR per step (signing, then SBOM, then provenance, then docs), so each one is easy to review and safe to merge alone.
+
+---
+
+## 11. Deliverables
+
+| Deliverable | What it is |
+| :--- | :--- |
+| 1. Secure release guide | A short guide: versioning, what to sign and how, what evidence to publish, where to publish it, how to handle metadata that changes after a release (vulnerability scans, VEX), and how to write verification steps for users. Not tied to one tool. |
+| 2. Reference workflow 1 | A full release process for projects that don't have one yet. Built from my proof of concept, cleaned up so other projects can copy it. |
+| 3. Reference workflow 2 | An add-on for projects that already release. It runs after their existing build and adds signing, SBOM, provenance and a Zarf package, one step at a time. |
+| 4. User verification guide | Step-by-step checks, online and fully offline, plus a list of exactly which files must travel together into an airgap. |
+| 5. Upstream contributions | Issues and pull requests in at least one OpenSSF pilot project. |
+
+---
+
+## 12. 12-Week Timeline
+
+Week 1 starts on 4 January 2027 and week 12 ends on 26 March, which leaves a month of buffer before the term ends on 30 April.
+
+![Work plan by week](docs/images/timeline.png)
+
+| Week | Work | Output |
+| :--- | :--- | :--- |
+| 1 | Read Zarf's package create, sign, publish and deploy code paths. Read Sigstore docs on bundles, trusted roots and offline verification. Agree how we work together. | Notes, working setup |
+| 2 | Survey 3–4 OpenSSF projects: what they ship, sign, publish and document. Fill in the survey table. | Survey table with gaps |
+| 3 | First draft of the secure release guide: versions and digests, what to sign, which evidence, where to publish, and how to handle metadata that changes after release, like vulnerability scans and VEX. | Guide draft v1 |
+| 4 | Design both workflows step by step, with inputs and outputs. Choose the first pilot with my mentor. | Workflow designs, pilot chosen |
+| 5 | Turn the proof of concept into reference workflow 1 in a public example repo. Pin all versions. | Workflow 1 running |
+| 6 | Act as a new user: follow only the published docs to verify a release, fix every gap. Start offline tests early. | Docs-only check passed |
+| 7 | Build workflow 2 as a reusable workflow. Run it on a fork of the pilot project. | Workflow 2 on the pilot fork |
+| 8 | Full offline test with networking switched off: verify, then deploy. Write the list of files that must travel together. | Offline checklist |
+| 9 | Open issues in the pilot project describing the gaps and the proposed steps. | Issues opened |
+| 10 | First small upstream PR (for example signing), then respond to review. | PR 1 in review |
+| 11 | Next PRs (SBOM, provenance, verify docs). Second pilot if time allows. | More PRs |
+| 12 | Finish the guide, both examples and the user guide. Demo to the Zarf community. | Final guide, examples, demo |
+
+---
+
+## 13. Testing and Success Criteria
+
+### How I will test it
+*   **Docs only:** every user test follows only the published docs, never my own memory of how I built it.
+*   **Things that must fail:** a changed package, a wrong signer and a missing trust file must all be rejected. My proof of concept already tests the first two.
+*   **Real offline:** verify and deploy with the network really switched off, not just simulated.
+*   **Pinned versions:** every tool and action is pinned, so anyone can repeat the results.
+
+### How we will know it worked
+*   A person who has never seen the project can verify a release using only the published docs.
+*   Verification and deploy work in an environment with no network, using only the files in the release.
+*   A changed package and a wrong signer are rejected, and the docs say exactly what each error means.
+*   At least one OpenSSF project has merged, or is reviewing, a change from this work.
+
+---
+
+## 14. Risks
+
+| Risk | What I will do |
+| :--- | :--- |
+| Pilot maintainers are busy and reviews are slow | Pick active projects, open issues early (week 9 at the latest), keep PRs small. If a PR stalls, show the result on a fork and keep the PR open. |
+| Offline keyless verification is harder than expected | Start offline tests in week 6, not week 8. If keyless can't fully work offline, document key-based signing as the offline path. |
+| The guide only makes sense for one tool | Write the guide around what to publish and why. Keep GitHub Actions and Zarf specifics in the examples. |
+| Zarf, cosign or GitHub change during the term | Pin versions and write them down in every example. |
+
+---
+
+## 15. My View on the Open Design Questions
+
+These are my starting points. I expect to change some of them after talking with my mentor.
+
+*   **Choosing pilots:** projects that ship container images or Helm charts and have active maintainers. First record what each one publishes today, then suggest changes.
+*   **How to sign:** keyless signing in CI, so maintainers have no long-lived key to protect. Key-based signing documented as a fallback.
+*   **Where evidence lives:** next to the artifacts in the registry, and also inside the Zarf package, so both online and offline users have it.
+*   **Offline trust:** ship the trusted root with the package, and document when users should refresh it.
+*   **Adoption:** every step can be added on its own, after the existing build, without changing how the project builds.
+
+---
+
+## 16. Staying in Touch
+
+I will send a short written update every week: what I finished, what is next, and where I am stuck. I will also share progress in the Zarf community channels and meetings, and change the plan wherever my mentor's experience says I should.
