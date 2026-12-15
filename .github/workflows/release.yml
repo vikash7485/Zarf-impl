@@ -203,6 +203,14 @@ jobs:
           cluster_name: zarf
       - name: Zarf init
         run: zarf init --confirm --no-color
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: scripts
+      - name: Deploy a signed package with a changed image blob
+        env:
+          IDENTITY: ${{ needs.release.outputs.identity }}
+        run: bash src/scripts/deploy-changed-blob.sh
       - name: Deploy, only if the signature checks out
         run: |
           set -o pipefail
