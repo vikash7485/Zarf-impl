@@ -79,7 +79,7 @@ package alone, and it answered over HTTP. Latest full run:
 
 ## About me
 
-I'm Vikash Kumar, a second-year B.Tech Computer Science (AI/ML) student at Medhavi Skills University.
+I'm Vikash K, a B.Tech Computer Science (AI/ML) student at Medhavi Skills University.
 I contribute to [PipeCD](https://github.com/pipe-cd/pipecd), a CNCF continuous delivery project, with
 [10 merged pull requests](https://github.com/pipe-cd/pipecd/pulls?q=is%3Apr+author%3Avikash7485).
 

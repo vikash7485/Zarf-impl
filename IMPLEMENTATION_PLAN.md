@@ -1,5 +1,5 @@
 ## Zarf: Secure Software Delivery for OpenSSF Projects
-**Applicant:** Vikash Kumar  
+**Applicant:** Vikash K  
 **GitHub:** [vikash7485](https://github.com/vikash7485)  
 **Email:** vikashkrr73@gmail.com  
 **Term:** LFX Mentorship, Winter 2027 (Jan–Apr 2027)  
