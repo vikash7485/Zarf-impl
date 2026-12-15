@@ -32,7 +32,7 @@ Tools: [Zarf](https://github.com/zarf-dev/zarf/releases) v1.1.0 or later, and th
 [GitHub CLI](https://cli.github.com/).
 
 ```bash
-VERSION=0.1.0
+VERSION=0.1.1
 PKG=zarf-package-hello-verified-amd64-${VERSION}.tar.zst
 ID="https://github.com/vikash7485/Zarf-impl/.github/workflows/release.yml@refs/tags/v${VERSION}"
 
